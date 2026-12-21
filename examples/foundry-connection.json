@@ -1,0 +1,13 @@
+{
+  "properties": {
+    "category": "RemoteTool",
+    "target": "https://<container-app-host>/mcp",
+    "authType": "AgentOnBehalfOfUser",
+    "scopes": [
+      "api://<mcp-client-id>/access_as_user"
+    ],
+    "metadata": {
+      "type": "generic_mcp"
+    }
+  }
+}
