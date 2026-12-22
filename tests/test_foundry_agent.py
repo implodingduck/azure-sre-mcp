@@ -21,7 +21,14 @@ def test_harness_agent_definition_with_mcp_connection():
     tool = agent.tools[0]
     assert tool.server_url == "https://example.test/mcp"
     assert tool.project_connection_id == "connection"
-    assert tool.require_approval == "always"
+    assert tool.require_approval.always.tool_names == ["create_thread", "send_message"]
+    assert tool.require_approval.never.tool_names == [
+        "list_threads",
+        "get_thread",
+        "list_messages",
+        "list_approvals",
+        "wait_for_investigation",
+    ]
 
 
 def test_bootstrap_agent_has_no_mcp_connection():

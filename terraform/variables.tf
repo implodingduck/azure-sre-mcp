@@ -15,6 +15,12 @@ variable "image_tag" {
   default     = ""
 }
 
+variable "sample_image_tag" {
+  description = "Sample workload image tag. Leave empty to skip the sample."
+  type        = string
+  default     = ""
+}
+
 variable "chat_model" {
   description = "Foundry model supporting reasoning and tool calling."
   type        = string

@@ -137,6 +137,138 @@ def test_empty_message_is_rejected(monkeypatch):
         server.create_thread(" ")
 
 
+def _message_event(id, role, text=None, **extra):
+    return {"id": id, "author": {"role": role}, "text": text, "isComplete": True, **extra}
+
+
+def test_wait_reports_pending_authorization_without_approving(api):
+    requests, responses = api
+    responses.append(
+        httpx.Response(
+            200,
+            json={
+                "state": "PendingApproval",
+                "value": [
+                    _message_event("start", "User", "Investigate"),
+                    _message_event(
+                        "event",
+                        "SREAgent",
+                        azCliExecution={
+                            "id": "request",
+                            "status": "PendingAuthorization",
+                            "description": "Read registry tags",
+                            "command": "az acr repository show-tags",
+                            "requiredScopes": "https://containerregistry.azure.net/.default",
+                        },
+                    ),
+                ],
+            },
+        )
+    )
+    result = server.wait_for_investigation("thread", "start", wait_seconds=0)
+    assert result["status"] == "authorization_required"
+    assert result["requests"][0]["required_scopes"] == "https://containerregistry.azure.net/.default"
+    assert result["requests"][0]["command"] == "az acr repository show-tags"
+    assert len(requests) == 1
+
+
+def test_wait_returns_completed_reply_for_current_message(api):
+    _, responses = api
+    responses.append(
+        httpx.Response(
+            200,
+            json={
+                "state": "Idle",
+                "value": [
+                    _message_event("old", "SREAgent", "Old result"),
+                    _message_event("start", "User", "Investigate"),
+                    _message_event("final", "SREAgent", "Current result"),
+                ],
+            },
+        )
+    )
+    result = server.wait_for_investigation("thread", "start", wait_seconds=0)
+    assert result["status"] == "completed"
+    assert result["response"] == "Current result"
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [_message_event("old", "SREAgent", "Old result")],
+        [_message_event("start", "User", "Investigate")],
+        [_message_event("start", "User"), _message_event("event", "SREAgent")],
+        [
+            _message_event("start", "User"),
+            _message_event("final", "SREAgent", "Partial", isComplete=False),
+        ],
+    ],
+)
+def test_wait_never_reports_stale_or_partial_reply_as_complete(api, messages):
+    _, responses = api
+    responses.append(httpx.Response(200, json={"state": "Idle", "value": messages}))
+    assert server.wait_for_investigation("thread", "start", wait_seconds=0)["status"] == "in_progress"
+
+
+def test_wait_polls_until_reply(api, monkeypatch):
+    _, responses = api
+    start = _message_event("start", "User", "Investigate")
+    responses.extend(
+        [
+            httpx.Response(200, json={"state": "Running", "value": [start]}),
+            httpx.Response(
+                200,
+                json={"state": "Idle", "value": [start, _message_event("reply", "SREAgent", "Done")]},
+            ),
+        ]
+    )
+    times = iter([0, 0])
+    monkeypatch.setattr(server.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(server.time, "sleep", lambda seconds: None)
+    assert server.wait_for_investigation("thread", "start")["response"] == "Done"
+
+
+def test_wait_reports_pending_approval(api):
+    requests, responses = api
+    responses.extend(
+        [
+            httpx.Response(
+                200,
+                json={"state": "PendingApproval", "value": [_message_event("start", "User")]},
+            ),
+            httpx.Response(200, json=[{"id": "approval"}]),
+        ]
+    )
+    result = server.wait_for_investigation("thread", "start", wait_seconds=0)
+    assert result["status"] == "approval_required"
+    assert result["approvals"] == [{"id": "approval"}]
+    assert [request.method for request in requests] == ["GET", "GET"]
+
+
+def test_wait_reports_superseded_or_paginated_history(api):
+    _, responses = api
+    responses.extend(
+        [
+            httpx.Response(
+                200,
+                json={"state": "Idle", "value": [_message_event("start", "User"), _message_event("new", "User")]},
+            ),
+            httpx.Response(
+                200,
+                json={"state": "Idle", "value": [_message_event("start", "User")], "nextLink": "next"},
+            ),
+        ]
+    )
+    assert server.wait_for_investigation("thread", "start", wait_seconds=0)["status"] == "superseded"
+    assert server.wait_for_investigation("thread", "start", wait_seconds=0)["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("wait_seconds", [-1, 21])
+def test_wait_rejects_out_of_range_duration(wait_seconds):
+    with pytest.raises(ValueError, match="between 0 and 20"):
+        server.wait_for_investigation("thread", "start", wait_seconds)
+
+
 def test_http_uses_each_callers_delegated_token(monkeypatch):
     assertions = []
     outgoing_tokens = []
@@ -266,6 +398,7 @@ def test_stdio_mcp_discovery_and_tool_error():
                     "create_thread",
                     "send_message",
                     "list_approvals",
+                    "wait_for_investigation",
                 }
                 result = await session.call_tool("get_thread", {"thread_id": "../bad"})
                 assert result.isError

@@ -5,7 +5,13 @@ import os
 from urllib.parse import quote
 
 from azure.ai.projects import AIProjectClient
-from azure.ai.projects.models import MCPTool, MicrosoftCopilotHarness, PromptAgentDefinition
+from azure.ai.projects.models import (
+    MCPTool,
+    MCPToolFilter,
+    MCPToolRequireApproval,
+    MicrosoftCopilotHarness,
+    PromptAgentDefinition,
+)
 from azure.core.rest import HttpRequest
 from azure.identity import DefaultAzureCredential
 
@@ -25,7 +31,18 @@ def definition(model: str, server_url: str | None = None, connection: str | None
                 server_label="azure_sre",
                 server_url=server_url,
                 project_connection_id=connection,
-                require_approval="always",
+                require_approval=MCPToolRequireApproval(
+                    always=MCPToolFilter(tool_names=["create_thread", "send_message"]),
+                    never=MCPToolFilter(
+                        tool_names=[
+                            "list_threads",
+                            "get_thread",
+                            "list_messages",
+                            "list_approvals",
+                            "wait_for_investigation",
+                        ]
+                    ),
+                ),
             )
         )
     return PromptAgentDefinition(
@@ -33,9 +50,16 @@ def definition(model: str, server_url: str | None = None, connection: str | None
         harness=MicrosoftCopilotHarness(),
         instructions=(
             "Help users investigate Azure reliability issues using the Azure SRE Agent tools. "
-            "Use the tools to start or continue a thread and check its messages and status. "
-            "The SRE Agent can work asynchronously; do not claim an investigation is complete "
-            "until its results show that it is. Report any pending approvals or errors. "
+            "After starting or continuing an investigation, automatically call "
+            "wait_for_investigation with the thread ID and the initiating user message ID. "
+            "For a new thread use create_thread's data.startMessage.id. If necessary, "
+            "use list_messages to find the latest user message ID. On in_progress, wait again "
+            "while the current turn permits; if still running, tell the user it is in progress. "
+            "On completed, report the SRE response and evidence. On authorization_required "
+            "or approval_required, explain the request and direct the user to review it in "
+            "the Azure SRE Agent thread. Never approve it on the user's behalf. "
+            "Do not claim an investigation is complete until its results show that it is. "
+            "Report errors, incomplete histories, and superseded requests. "
             "Never claim an action was approved or performed without evidence."
         ),
         tools=tools,

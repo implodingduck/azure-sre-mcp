@@ -104,11 +104,37 @@ export FOUNDRY_MODEL="$(terraform -chdir=terraform output -raw model_deployment)
    [endpoint authorization](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/configure-agent-endpoint-authorization#configure-agent-blueprint-access-preview)
    and [downstream consent](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/configure-user-delegation#complete-downstream-consent)
    instructions. Invoke the agent with a signed-in user's blueprint token.
-   Use a new conversation and confirm an MCP call in the trace. The MCP tool
-   requires approval for calls.
+   Use a new conversation and confirm an MCP call in the trace. Starting a
+   thread or sending a message requires approval; read-only tools do not.
 
 Foundry user delegation and SRE Agent APIs are preview features. The two
 on-behalf-of exchanges and consent require verification in your tenant.
+
+The `wait_for_investigation` tool checks for a reply or a request for approval
+or authorization. Give it the thread ID and the user's message ID. For a new
+thread, use `startMessage.id` from the create response. If the result is
+`in_progress`, call it again. If it reports authorization or approval is
+needed, open the thread in Azure SRE Agent and review the request there.
+The tool never grants permissions or approves actions.
+
+## Sample workload
+
+The optional sample Container App has a healthy endpoint and an endpoint that
+returns a simulated error. It contains no real data and is publicly reachable.
+
+```sh
+az acr build --registry "$(terraform -chdir=terraform output -raw registry_name)" \
+  --image sre-sample:v1 --file examples/sample-workload/Dockerfile examples/sample-workload
+export TF_VAR_sample_image_tag=v1
+terraform -chdir=terraform apply
+curl "$(terraform -chdir=terraform output -raw sample_workload_url)/health"
+curl "$(terraform -chdir=terraform output -raw sample_workload_url)/fail"
+```
+
+Ask the SRE Agent to investigate errors in the resource shown by
+`terraform -chdir=terraform output -raw sample_workload_id`. The `/fail`
+endpoint creates an error log each time it is called. Keep the image tag in
+`terraform/.env` for future applies.
 
 ## Local stdio server
 

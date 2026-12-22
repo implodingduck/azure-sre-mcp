@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -155,6 +156,94 @@ def send_message(thread_id: str, message: str, ctx: Context | None = None) -> di
 def list_approvals(thread_id: str, ctx: Context | None = None) -> dict[str, Any]:
     """List pending approvals for a thread; this tool does not approve actions."""
     return _request("GET", f"/api/v1/approvals/{_segment(thread_id)}", ctx=ctx)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def wait_for_investigation(
+    thread_id: str, after_message_id: str, wait_seconds: int = 20, ctx: Context | None = None
+) -> dict[str, Any]:
+    """Wait briefly for an SRE reply or an authorization/approval request.
+
+    Set after_message_id to the user's message ID for this investigation. For a new
+    thread, this is create_thread's data.startMessage.id. Returns in_progress if
+    the reply is not ready; call again with the same IDs to continue waiting.
+    """
+    path = f"/api/v1/threads/{_segment(thread_id)}/messages"
+    if not after_message_id.strip():
+        raise ValueError("after_message_id must not be empty")
+    if not 0 <= wait_seconds <= 20:
+        raise ValueError("wait_seconds must be between 0 and 20")
+    deadline = time.monotonic() + wait_seconds
+
+    while True:
+        data = _request("GET", path, ctx=ctx)["data"]
+        if not isinstance(data, dict) or not isinstance(data.get("value"), list):
+            raise RuntimeError("SRE Agent returned an unexpected messages response")
+        messages = data["value"]
+        if any(not isinstance(message, dict) for message in messages):
+            raise RuntimeError("SRE Agent returned an unexpected message")
+        result: dict[str, Any] = {
+            "thread_id": thread_id,
+            "after_message_id": after_message_id,
+            "state": data.get("state"),
+        }
+        if data.get("nextLink") or data.get("@odata.nextLink"):
+            return {
+                **result,
+                "status": "incomplete",
+                "user_action": "Review the complete message history in Azure SRE Agent.",
+            }
+        anchor = next(
+            (index for index, message in enumerate(messages) if message.get("id") == after_message_id),
+            None,
+        )
+        if anchor is not None:
+            later = messages[anchor + 1 :]
+            if any((message.get("author") or {}).get("role") == "User" for message in later):
+                return {**result, "status": "superseded"}
+            pending = []
+            for message in later:
+                for kind, details in message.items():
+                    if isinstance(details, dict) and details.get("status") == "PendingAuthorization":
+                        pending.append(
+                            {
+                                "type": kind,
+                                "id": details.get("id"),
+                                "description": details.get("description"),
+                                "command": details.get("command"),
+                                "required_scopes": details.get("requiredScopes"),
+                            }
+                        )
+            if pending:
+                return {
+                    **result,
+                    "status": "authorization_required",
+                    "requests": pending,
+                    "user_action": (
+                        "Open this thread in Azure SRE Agent and review the authorization request. "
+                        "After authorization, continue waiting with the same message ID."
+                    ),
+                }
+            if data.get("state") == "PendingApproval":
+                return {
+                    **result,
+                    "status": "approval_required",
+                    "approvals": list_approvals(thread_id, ctx=ctx)["data"],
+                    "user_action": "Open this thread in Azure SRE Agent to review the request.",
+                }
+            if data.get("state") == "Idle" and later:
+                last = later[-1]
+                if (
+                    (last.get("author") or {}).get("role") == "SREAgent"
+                    and last.get("isComplete") is True
+                    and isinstance(last.get("text"), str)
+                    and last["text"].strip()
+                ):
+                    return {**result, "status": "completed", "response": last["text"]}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**result, "status": "in_progress"}
+        time.sleep(min(3, remaining))
 
 
 def main() -> None:

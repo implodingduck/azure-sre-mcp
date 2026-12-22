@@ -162,8 +162,9 @@ resource "azapi_resource" "auth" {
             openIdIssuer = "https://login.microsoftonline.com/${data.azurerm_client_config.current.tenant_id}/v2.0"
           }
           validation = {
-            allowedAudiences = ["api://${azuread_application.mcp.client_id}"]
-            jwtClaimChecks   = { allowedClientApplications = var.allowed_client_ids }
+            allowedAudiences           = ["api://${azuread_application.mcp.client_id}"]
+            defaultAuthorizationPolicy = { allowedApplications = var.allowed_client_ids }
+            jwtClaimChecks             = { allowedClientApplications = var.allowed_client_ids }
           }
         }
       }
